@@ -1,6 +1,6 @@
 ---
 name: litellm
-description: Use this skill when implementing LLM API interactions in new projects or scripts. The org runs a LiteLLM proxy that exposes OpenAI, Anthropic, Gemini, OpenRouter, and local models through a single OpenAI-compatible endpoint, with opt-in response caching that makes research scripts resumable and idempotent. Also covers the 2-minute timeout on long non-streaming calls and OpenRouter batches through the proxy. Do not use this skill if the project already has an established LLM client library.
+description: Use this skill when implementing LLM API interactions in new projects or scripts. The org runs a LiteLLM proxy that exposes OpenAI, Anthropic, Gemini, OpenRouter, and local models through a single OpenAI-compatible endpoint, with opt-in response caching that makes research scripts resumable and idempotent. Also covers the 2-minute timeout on long non-streaming calls, time limits and retry caps, and OpenRouter batches through the proxy. Do not use this skill if the project already has an established LLM client library.
 ---
 
 # LiteLLM Proxy
@@ -40,7 +40,7 @@ print("reply :", resp.choices[0].message.content)
 print("tokens:", resp.usage.total_tokens)
 ```
 
-For async code, use `openai.AsyncOpenAI` with the same arguments. The SDK retries transient failures automatically; raise `max_retries` (e.g. `OpenAI(..., max_retries=5)`) for long batch jobs.
+For async code, use `openai.AsyncOpenAI` with the same arguments. The SDK retries transient failures automatically (twice by default). For anything longer than a quick test, set the limits in "Limits for every call".
 
 ## Model Names
 
@@ -68,6 +68,24 @@ The proxy sits behind Cloudflare, which answers **524** when no byte of the resp
 
 - A 524 with an HTML body and a `cf-ray` header is this limit; a JSON error mentioning `Timeout` is LiteLLM or the provider.
 - For large offline jobs on OpenRouter models, batches (below) avoid the problem altogether.
+- A model that hides its thinking may send nothing for minutes, so it can still be cut when streaming.
+- From an r-docs sandbox a second limit applies: calls that had not sent a byte were cut after about 300 seconds. Streaming avoids that one too.
+
+## Limits for every call
+
+Give each call a time limit and a retry cap (the values below are in use in two of our eval repos since 2026-12-31). Without them one hanging call can block a whole run: Inspect, for example, retries without end by default.
+
+| Limit | Value |
+|---|---|
+| Time per try | 20 minutes, only with streaming (a 32,768-token answer at 42 tokens/s takes 13) |
+| Silence within a stream | 120 seconds |
+| Retries after a hang, a server error or a broken stream | 3 |
+| Retries after a rate limit | keep backing off, not counted |
+
+- These are limits per call, never for a whole run. A call that still fails is a missing answer: count and report it, don't fail the run.
+- **OpenAI SDK:** `OpenAI(..., timeout=120, max_retries=3)`. With `stream=True` this timeout is the longest silence, not the total time, so stop the loop yourself after 20 minutes. The SDK does not retry a stream that breaks off: check that the last chunk has a `finish_reason`, and ask again if not.
+- **Inspect** (`inspect-ai>=0.3.299`): `attempt_timeout=1200, stream_idle_timeout=120, max_transient_retries=3`. `stream_idle_timeout` also turns streaming on; `max_transient_retries` leaves out rate limits. Add `-M max_retries=0`, or the SDK retries twice more inside each try. Inspect takes a stream that ends without a stop reason for a finished answer, so half answers can end up scored: check for them.
+- **Parallel calls:** run many at once, but cap them. The reply header `X-Ratelimit-Api_key-Remaining-Max_parallel_requests` says how many more your key may open. In Inspect, `adaptive_connections=40` slows down on rate limits, and all tasks of one `eval()` share the cap; separate processes don't.
 
 ## OpenRouter batches (asynchronous, about half price)
 

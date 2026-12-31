@@ -202,10 +202,11 @@ job = ow.inference.create(
     max_model_len=2048,
 )
 
-# Wait for completion
+# Wait for completion (agents with a long job: see "Waiting for Completion")
 import time
-while job.refresh().status != "completed":
-    time.sleep(5)
+while job.refresh().status in ["pending", "in_progress"]:
+    time.sleep(30)
+assert job.status == "completed", job.status
 
 # Get results
 outputs_str = ow.files.content(job.outputs["file"]).decode("utf-8")
@@ -292,10 +293,10 @@ job = ow.inspect_ai.create(
     options='--top-p 0.9',  # Any options that `inspect eval` accepts
 )
 
-# Wait for completion
+# Wait for completion (agents with a long job: see "Waiting for Completion")
 import time
 while job.refresh().status in ["pending", "in_progress"]:
-    time.sleep(10)
+    time.sleep(30)
 
 if job.status == 'completed':
     job.download('output')  # Download results
@@ -428,12 +429,14 @@ ow exec "python train.py" --priority 10
 
 ### Waiting for Completion
 
+Jobs run on OpenWeights' side, so nothing on your machine has to stay open while they do. In a script that you run yourself, a loop is fine:
+
 ```python
 import time
 
 while job.refresh().status in ["pending", "in_progress"]:
     print(f"Status: {job.status}")
-    time.sleep(5)
+    time.sleep(30)
 
 if job.status == "failed":
     logs = ow.files.content(job.runs[-1].log_file).decode("utf-8")
@@ -442,6 +445,16 @@ elif job.status == "completed":
     print("Success!")
     print(f"Outputs: {job.outputs}")
 ```
+
+**Agents: don't sit in this loop for a long job.** An agent run that only waits keeps one of its user's run places, and a container on the shared machines. If only remote jobs are left and they need more than about 45 minutes, end the run and continue in a new one:
+
+1. Stay until the job has passed its first critical step (model loaded, LoRA merged, first outputs saved). Otherwise an early failure goes unnoticed until the restart.
+2. Commit or push your code, helper scripts and a short handover note: job ids, what is done, next step.
+3. Schedule the next run for the expected end, and a backup 60 minutes later. In r-docs and its Slack agents: `schedule_task` with `at`. Not `check_back_later` with 120 minutes or less, and not `keep_alive_after_turn`: both keep the run place.
+4. End the run with a short status.
+5. The new run cancels the backup first, then checks the job. It installs only what it needs: a full environment can take longer to set up than the rest of the restart.
+
+For shorter waits a restart costs about as much as it saves, so wait in the session, with `check_back_later` if you have it.
 
 ### Downloading Artifacts
 

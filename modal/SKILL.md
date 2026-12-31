@@ -92,6 +92,14 @@ Gotchas: bare `"H100"` may be silently upgraded to an H200 at no extra cost — 
 - **Batch inference / embarrassingly parallel work**: `.map()` over inputs, or a `@modal.concurrent` class server; examples: `batched_whisper`, `amazon_embeddings`, `doc_ocr_jobs`.
 - **Cold starts**: container boot is ~1s; model loading dominates. Mitigate with pre-downloaded weights on a Volume, `min_containers=1`, a longer `scaledown_window`, or memory snapshots (`enable_memory_snapshot=True`).
 
+## Long runs started by an agent
+
+- Use `modal run --detach`: without it the app stops when your session or container ends.
+- Write results to a Volume as they come, and let a restart continue from them, so that a stopped run doesn't pay twice.
+- Set `timeout=` on the function, and a spending limit if it calls paid APIs.
+- **Don't wait in the agent run for a long job.** A run that only waits keeps one of its user's run places, and a container on the shared machines. If only remote jobs are left and they need more than about 45 minutes: stay until the job has passed its first critical step, commit or push your work with a short handover note (app id, volume path, next step), schedule the next run for the expected end and a backup 60 minutes later (`schedule_task` with `at` in r-docs and its Slack agents), and end the run. The new run cancels the backup first. Details: "Waiting for Completion" in the `openweights` skill.
+- LLM calls from Modal reach the org's proxy through Cloudflare, which cuts a call after about 125 seconds without a byte: stream them (see the `litellm` skill).
+
 ## Modal vs OpenWeights
 
 Both run GPU workloads; they solve different problems. OpenWeights (see the `openweights` skill) is an opinionated job queue for LLM fine-tuning/inference on RunPod; Modal is general-purpose serverless compute.
